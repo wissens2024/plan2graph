@@ -59,7 +59,8 @@ def q_overlap(a, b):
         return 0.0
 
 
-def run(pid, min_fill=0.88, max_ov=2.0, apply_=False, verbose=True, bk=None):
+def run(pid, min_fill=0.88, max_ov=2.0, apply_=False, verbose=True, bk=None,
+        min_gain=0.0):
     p = os.path.join(EDITS, pid + ".json")
     if not os.path.exists(p):
         return None
@@ -80,7 +81,14 @@ def run(pid, min_fill=0.88, max_ov=2.0, apply_=False, verbose=True, bk=None):
             continue
         fill = q.area / ba
         if fill >= min_fill:
-            cand.append((fill, rid, box(*b)))
+            rect = box(*b)
+            if min_gain > 0:
+                try:                    # 대칭차 = bbox 교체로 실제로 달라지는 면적
+                    if rect.symmetric_difference(q).area < min_gain:
+                        continue        # no-op 교체는 건너뛴다(도장도 안 박는다)
+                except Exception:
+                    pass
+            cand.append((fill, rid, rect))
     cand.sort(reverse=True)
 
     done, skipped = [], []
@@ -153,6 +161,9 @@ def main():
                     help="0 이면 --plans 만. 전체는 --sample -1")
     ap.add_argument("--min-fill", type=float, default=0.88)
     ap.add_argument("--max-overlap", type=float, default=2.0)
+    ap.add_argument("--min-gain", type=float, default=0.0,
+                    help="bbox 교체로 달라지는 면적(px2)이 이보다 작으면 건너뛴다. "
+                         "0=옛 동작(이미 직사각형인 방까지 다시 쓴다)")
     ap.add_argument("--seed", type=int, default=9)
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--shard", default=None,
@@ -199,7 +210,7 @@ def main():
                   flush=True)
         try:                             # 한 장이 깨져도 나머지는 돈다
             r = run(pid, a.min_fill, a.max_overlap, a.apply,
-                    verbose=bool(a.plans), bk=bk)
+                    verbose=bool(a.plans), bk=bk, min_gain=a.min_gain)
         except Exception as exc:
             FAILED.append((pid, type(exc).__name__, str(exc)[:200]))
             continue
