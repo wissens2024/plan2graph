@@ -41,6 +41,22 @@ except Exception:  # noqa: BLE001
              "드레스룸", "다목적공간", "복도", "펜트리", "기타", "알파룸"]
     ROLE_COLOR = {}
 
+# 시험용 별도 인스턴스(2026-12-09, LH 평면도 편집시간 측정): P2G_GRAPHS 를 주면 그 폴더 기준으로
+# 모든 경로(edits·png·인덱스)가 따라간다. 지정 안 하면 기존과 완전히 같다(직원용 8600 불변).
+GRAPHS = os.environ.get("P2G_GRAPHS") or GRAPHS
+# 편집 시간 기록(선택): P2G_TIMING_LOG 경로를 주면 도면 열기·저장 시각만 남긴다(작업자 식별 정보 없음).
+TIMING_LOG = os.environ.get("P2G_TIMING_LOG")
+
+
+def _log_timing(event, gid, **extra):
+    if not TIMING_LOG:
+        return
+    import time
+    rec = {"t": round(time.time(), 3), "event": event, "plan": gid, **extra}
+    with open(TIMING_LOG, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
 _BASE = os.path.dirname(GRAPHS)                 # data/staging/parsed (graphs 위치)
 EDITS = os.path.join(os.path.dirname(_BASE), "corrected", "edits")    # 사람 편집본 = staging/corrected/edits(고정)
 PNG_CACHE = os.path.join(_BASE, "png")          # PNG 추출 캐시
@@ -224,7 +240,7 @@ def _build_meta_index():
         with os.scandir(GRAPHS) as it:
             for e in it:
                 nm = e.name
-                if not (nm.startswith(("APT_", "DEH_", "ROW_")) and nm.endswith(".json")):
+                if not (nm.startswith(("APT_", "DEH_", "ROW_", "LH_")) and nm.endswith(".json")):
                     continue
                 gid = nm[:-5]
                 try:
@@ -486,6 +502,39 @@ def _merge_nodes(g, ids):
 # ─────────────────────────────────────────────────────────────────────────────
 # HTML (의미주석 UI — PNG 배경 + 폴리곤 오버레이, 전부 클라이언트 사이드)
 # ─────────────────────────────────────────────────────────────────────────────
+_WD = None
+
+
+def _wall_dirs(gid, g):
+    """도면의 벽 방향(도, mod 90) — 꼭짓점 편집 스냅용. meta.wall_dirs 우선,
+    없으면 data/staging/wall_dirs.csv(orient2: 원본 벽선 각도 봉우리), 없으면 [0]."""
+    m = (g.get("meta") or {}).get("wall_dirs")
+    if m:
+        return _merge_dirs([float(x) for x in m])
+    global _WD
+    if _WD is None:
+        _WD = {}
+        fp = os.path.join(os.path.dirname(_BASE), "wall_dirs.csv")
+        if os.path.exists(fp):
+            import csv as _csv
+            for r in _csv.DictReader(open(fp, encoding="utf-8-sig")):
+                pk = [float(x.split(":")[0]) for x in (r.get("방향") or "").split() if x]
+                _WD[r["도면"]] = sorted(set(round(a % 90, 1) for a in [0.0] + pk))
+    return _merge_dirs(_WD.get(gid, [0.0]))
+
+
+def _merge_dirs(F, tol=2.0):
+    """축에서 2° 안 방향은 축(0°)으로, 서로 2° 안 방향은 하나로 — 0.5° 같은 잡음 방향에 스냅되어
+    살짝 비뚤어진 선이 생기지 않게."""
+    out = [0.0]
+    for a in sorted(float(x) % 90 for x in F):
+        if min(a, 90 - a) <= tol:
+            continue
+        if all(min(abs(a - b), 90 - abs(a - b)) > tol for b in out):
+            out.append(round(a, 1))
+    return out
+
+
 def _html():
     pal = json.dumps(PALETTE, ensure_ascii=False)
     col = json.dumps(ROLE_COLOR, ensure_ascii=False)
@@ -679,6 +728,16 @@ a.dedup:hover{background:#2c3d58}
  .room{fill-opacity:.26;stroke:#0b0d12;stroke-opacity:.55}
  .room:hover{fill-opacity:.44}
  .room.sel{stroke:var(--sel);stroke-width:5;stroke-opacity:1;fill-opacity:.5}
+ .room.vsel{stroke:#e11d48;stroke-width:3;stroke-opacity:1;fill-opacity:.18}
+ .vh{fill:#fff;stroke:#e11d48;stroke-width:2;vector-effect:non-scaling-stroke;cursor:move}
+ .vh:hover{fill:#fecdd3}
+ .vdraw{fill:none;stroke:#e11d48;stroke-width:3;vector-effect:non-scaling-stroke;stroke-dasharray:6 4}
+ .vdpt{fill:#e11d48;stroke:#fff;stroke-width:2;vector-effect:non-scaling-stroke}
+ .vtools{display:flex;gap:4px;margin:6px 0}
+ .vtools button{flex:1;padding:9px 0;font-size:14px;font-weight:700;border-radius:8px;border:2px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer}
+ .vtools button.on{border-color:#e11d48;background:#e11d48;color:#fff}
+ .vbox{fill:#e11d48;fill-opacity:.12;stroke:#e11d48;stroke-width:1.5;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}
+ .vmid{fill:#e11d48;fill-opacity:.55;stroke:#fff;stroke-width:1;vector-effect:non-scaling-stroke;cursor:copy}
  .room.adjA{stroke:var(--adj);stroke-width:5;stroke-opacity:1;stroke-dasharray:9 5;fill-opacity:.5}
  .room.msel{stroke:var(--merge);stroke-width:5;stroke-opacity:1;fill-opacity:.5}
  .room.mkeep{stroke:var(--merge);stroke-width:6;stroke-opacity:1;fill-opacity:.58;stroke-dasharray:none}
@@ -769,6 +828,7 @@ a.dedup:hover{background:#2c3d58}
      <button data-m="del">🗑 삭제 <span class="k">D</span></button>
      <button data-m="split">✂ 나누기 <span class="k">S</span></button>
      <button data-m="add">➕ 신규 <span class="k">N</span></button>
+     <button data-m="vertex">✋ 꼭짓점 <span class="k">V</span></button>
      <button data-m="scale">📏 스케일 <span class="k">L</span></button>
    </div>
    <div id="ctx"></div>
@@ -805,7 +865,7 @@ a.dedup:hover{background:#2c3d58}
      <span style="color:var(--split)">●</span> 나누기 ·
      <span style="color:var(--scale)">●</span> 스케일<br>
      <kbd>휠</kbd> 확대 · <kbd>드래그</kbd> 이동 · <kbd>F</kbd> 맞춤 · <kbd>H</kbd> 오버레이 끄기(원본만)<br>
-     <kbd>R</kbd><kbd>M</kbd><kbd>D</kbd><kbd>S</kbd><kbd>N</kbd><kbd>L</kbd> 모드 · <kbd>Ctrl+Z</kbd> 되돌리기 · <kbd>Ctrl+S</kbd> 저장<br>
+     <kbd>R</kbd><kbd>M</kbd><kbd>D</kbd><kbd>S</kbd><kbd>N</kbd><kbd>V</kbd><kbd>L</kbd> 모드 · <kbd>Ctrl+Z</kbd> 되돌리기 · <kbd>Ctrl+S</kbd> 저장<br>
      <b>배경 = 원본 도면</b> — 라벨에 가려 안 보이면 <kbd>H</kbd>로 주석을 끄세요.
    </div></details>
  </div>
@@ -830,12 +890,12 @@ const NS='http://www.w3.org/2000/svg', svg=document.getElementById('svg');
 const PALETTE=__PAL__, ROLE_COLOR=__COL__, HOUSES=__HOUSE__, SCOPES=__SCOPES__;
 const SCOPE_KO=Object.fromEntries(SCOPES), SCOPE_VALS=SCOPES.map(s=>s[0]);
 const HOUSING_NORM={APT:'apartment',DEH:'detached',ROW:'rowhouse'};
-const MODES={role:'🎨 역할',merge:'⛓ 합치기',del:'🗑 삭제',split:'✂ 나누기',add:'➕ 신규',scale:'📏 스케일'};
+const MODES={role:'🎨 역할',merge:'⛓ 합치기',del:'🗑 삭제',split:'✂ 나누기',add:'➕ 신규',vertex:'✋ 꼭짓점',scale:'📏 스케일'};
 // 역할 단축키 — 모드/전역 핫키와 충돌하지 않게 숫자 1..0 후 '안전한' 문자만 순서대로 배정.
 //   칩 라벨(renderCtx)과 키 핸들러가 같은 배열(PKEYS/PKEY2I)을 공유 → "라벨=실제동작".
 //   기존 버그: 파우더룸=d(삭제모드), 기타=e(현관), 구조물=f(맞춤), 엘리베이터홀=h(오버레이) 등이
 //   전역 핫키에 가려 무반응. 예약키를 배정 풀에서 빼서 근본 차단.
-const RESERVED_KEYS=new Set(['f','h','n','r','m','d','s','l','o']);   // 모드/전역 단일문자 핫키
+const RESERVED_KEYS=new Set(['f','h','n','r','m','d','s','l','o','v']);   // 모드/전역 단일문자 핫키
 const _SAFE_LETTERS=[];for(let _c=97;_c<=122;_c++){const _ch=String.fromCharCode(_c);if(!RESERVED_KEYS.has(_ch))_SAFE_LETTERS.push(_ch);}
 const _DIGITS=['1','2','3','4','5','6','7','8','9','0'];
 const PKEYS=PALETTE.map((r,i)=> i<10 ? _DIGITS[i] : (_SAFE_LETTERS[i-10]||''));   // 팔레트 index→키
@@ -843,6 +903,8 @@ const PKEY2I={};PKEYS.forEach((k,i)=>{if(k)PKEY2I[k]=i;});                      
 let G=null,GID=null,dirty=false,mode='role',sel=null,adjA=null,mergeSel=[],vb=null;
 let splitSel=null,cutPts=[],splitRoles=null,snapOrtho=true;
 let rulerPts=[];                              // 스케일 측정 2점
+let vSel=null,vDrag=null,vSnap=true,WALLDIRS=[0];
+let vDraw=null,vTool='move',vBox=null;   // 도구: move 이동 · add 추가 · del 삭제 / 삭제 상자   // 새로 그리기: {pts:[], target: 방 id 또는 null(새 방)}   // 꼭짓점 편집: 선택 방·끌기 중·스냅·도면 벽 방향
 let addPts=[],addRole='실외기실',addSnap=true;  // 신규 노드: 사각형 대각 2점 + 기본 역할 + 코너 스냅
 let overlayOn=true;                           // 주석 겹쳐보기(H로 토글)
 let geomOn=false;                             // 기하 연결 보기(G) — 문/개방 연결선
@@ -941,7 +1003,7 @@ function markInList(id,kind){   // 저장/보류 후 재조회(필터 재판정�
 async function loadGraph(id){
   const r=await(await fetch('api/graph/'+id)).json();
   if(r.error){toast('로드 실패: '+r.error);return;}
-  G=r.graph;GID=id;sel=null;adjA=null;mergeSel=[];rulerPts=[];undoStack=[];
+  G=r.graph;GID=id;sel=null;vSel=null;vDrag=null;vDraw=null;WALLDIRS=r.wall_dirs||[0];adjA=null;mergeSel=[];rulerPts=[];undoStack=[];
   EDITED=!!r.edited;
   showSiblings(id);
   document.getElementById('undo').disabled=true;setDirty(false);
@@ -1169,6 +1231,7 @@ function render(){
     if(mode==='merge'){const i=mergeSel.indexOf(id);if(i===0)cls+=' mkeep';else if(i>0)cls+=' msel';}
     if(mode==='del')cls+=' delhover';
     if(mode==='split'&&splitSel===id)cls+=' ssel';
+    if(mode==='vertex'&&vSel===id)cls+=' vsel';
     const po=el('polygon',{points:r.polygon.map(p=>p[0]+','+p[1]).join(' '),class:cls,
       fill:colorOf(r.role),'data-id':id},svg);
     po.addEventListener('click',ev=>{ev.stopPropagation();if(justPanned)return;onRoom(id,ev);});
@@ -1183,6 +1246,7 @@ function render(){
   if(mode==='split')drawCut();
   if(mode==='scale')drawRuler();
   if(mode==='add')drawAddRect();
+  if(mode==='vertex'){if(vDraw)drawPreview();else drawVertexHandles();}
   document.getElementById('modetag').textContent=MODES[mode];
 }
 // 스케일 측정 오버레이(2점 + 미리보기 선). pointer-events:none.
@@ -1230,6 +1294,9 @@ function drawCut(){
 function onRoom(id,ev){
   if(mode==='scale'){if(ev)addRulerPt(ev);return;}   // 스케일=좌표만(방 무관)
   if(mode==='add'){if(ev)addPoint(ev);return;}        // 신규=좌표만(기존 방 위에서도 점 찍기)
+  if(mode==='vertex'){if(vDraw){drawClick(ev);return;}
+    if(vTool==='add'&&vSel&&addOnEdge(ev))return;
+    if(id!==vSel)vRoom(id);else if(vTool==='add')toast('변 가까이 클릭하세요');return;}   // 꼭짓점=방 고르면 손잡이 · 그리기 중엔 점
   if(!G.rooms[id])return;
   if(mode==='split'){
     if(!splitSel){splitSel=id;cutPts=[];splitRoles=null;render();renderCtx();
@@ -1281,6 +1348,178 @@ function resetSplit(){splitSel=null;cutPts=[];splitRoles=null;render();renderCtx
 // ── 신규 노드(검출 누락 방 직접 추가) ────────────────────────────────────────
 //   대각 모서리 2점 → 사각형 방 생성. 분할(기존 방 자르기)과 달리 *없던 노드*를 만든다.
 //   실외기실·다용도실 등 작은 방이 V2V/OBJ에서 누락된 경우를 사람이 보충.
+// ── ✋ 꼭짓점 편집 (2026-11-21) ─────────────────────────────────────────────
+// 꼭짓점을 끌면 붙은 두 변이 이 도면의 벽 방향(0°·90°·날개 각)에 맞춰진다. Shift=자유, O=스냅 토글.
+// 변 가운데 점을 끌면 꼭짓점 추가 · Alt+클릭 = 꼭짓점 지우기. 방 번호·역할·문 연결은 그대로, 모양만 바뀐다.
+function wallDirs(){const s=new Set();for(const f of (WALLDIRS||[0])){
+  s.add(Math.round((((f%180)+180)%180)*10)/10);s.add(Math.round(((((f+90)%180)+180)%180)*10)/10);}return [...s];}
+function scr(){return (vb&&svg.clientWidth)?vb[2]/svg.clientWidth:1;}
+function _dir(a){const r=a*Math.PI/180;return [Math.cos(r),Math.sin(r)];}
+function lineInt(p,a1,q,a2){const d1=_dir(a1),d2=_dir(a2),det=d1[0]*d2[1]-d1[1]*d2[0];
+  if(Math.abs(det)<1e-6)return null;const t=((q[0]-p[0])*d2[1]-(q[1]-p[1])*d2[0])/det;
+  return [p[0]+t*d1[0],p[1]+t*d1[1]];}
+function projDir(p,a,u){const d=_dir(a),t=(u[0]-p[0])*d[0]+(u[1]-p[1])*d[1];return [p[0]+t*d[0],p[1]+t*d[1]];}
+function snapVertex(q,i,u,ev){
+  if(!vSnap||(ev&&ev.shiftKey))return u;
+  const sc=scr(),n=q.length,pv=q[(i-1+n)%n],nx=q[(i+1)%n],D=wallDirs();
+  let best=null,bd=10*sc;                                   // ① 이웃 방 꼭짓점에 붙기
+  for(const [id,r] of Object.entries(G.rooms||{})){if(id===vSel||!r.polygon)continue;
+    for(const v of r.polygon){const d=Math.hypot(v[0]-u[0],v[1]-u[1]);if(d<bd){bd=d;best=[v[0],v[1]];}}}
+  if(best)return best;
+  bd=25*sc;                                                 // ② 붙은 두 변 모두 벽 방향
+  for(const a1 of D)for(const a2 of D){const p=lineInt(pv,a1,nx,a2);if(!p)continue;
+    const d=Math.hypot(p[0]-u[0],p[1]-u[1]);if(d<bd){bd=d;best=p;}}
+  if(best)return best;
+  bd=12*sc;                                                 // ③ 한 변만 벽 방향
+  for(const a of D)for(const o of [pv,nx]){const p=projDir(o,a,u);
+    const d=Math.hypot(p[0]-u[0],p[1]-u[1]);if(d<bd){bd=d;best=p;}}
+  return best||u;}
+function openRing(q){q=q.map(p=>[p[0],p[1]]);
+  if(q.length>1&&q[0][0]===q[q.length-1][0]&&q[0][1]===q[q.length-1][1])q.pop();return q;}
+function refreshDerived(r){const q=r.polygon,n=q.length,r1=v=>Math.round(v*10)/10;let a=0,cx=0,cy=0,per=0;
+  let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+  for(let i=0;i<n;i++){const p=q[i],o=q[(i+1)%n],c=p[0]*o[1]-o[0]*p[1];a+=c;cx+=(p[0]+o[0])*c;cy+=(p[1]+o[1])*c;
+    per+=Math.hypot(o[0]-p[0],o[1]-p[1]);x0=Math.min(x0,p[0]);y0=Math.min(y0,p[1]);x1=Math.max(x1,p[0]);y1=Math.max(y1,p[1]);}
+  a/=2;if(Math.abs(a)>1e-9){cx/=(6*a);cy/=(6*a);}else{cx=(x0+x1)/2;cy=(y0+y1)/2;}
+  r.area_px=r1(Math.abs(a));r.centroid=[r1(cx),r1(cy)];r.bbox_px=[r1(x0),r1(y0),r1(x1-x0),r1(y1-y0)];r.perimeter_px=r1(per);
+  r.shape_source='human_vertex';}
+function segX(a,b,c,d){const o=(p,q,r)=>Math.sign((q[0]-p[0])*(r[1]-p[1])-(q[1]-p[1])*(r[0]-p[0]));
+  return o(a,b,c)*o(a,b,d)<0&&o(c,d,a)*o(c,d,b)<0;}
+function selfCross(q){const n=q.length;for(let i=0;i<n;i++)for(let j=i+2;j<n;j++){if(i===0&&j===n-1)continue;
+  if(segX(q[i],q[(i+1)%n],q[j],q[(j+1)%n]))return true;}return false;}
+function vRoom(id){if(!G.rooms[id]||!G.rooms[id].polygon)return;vSel=id;
+  G.rooms[id].polygon=openRing(G.rooms[id].polygon);render();renderCtx();}
+function startVDrag(ev,i,mid){ev.stopPropagation();ev.preventDefault();if(!vSel)return;
+  if(vTool==='del'&&!mid){boxStart(ev);vBox.single=i;return;}
+  if(vTool==='add'){addOnEdge(ev);return;}
+  const r=G.rooms[vSel];pushUndo();
+  if(ev.altKey&&!mid){if(r.polygon.length<=3){toast('꼭짓점이 3개뿐 — 더 못 지웁니다');undoStack.pop();return;}
+    r.polygon.splice(i,1);refreshDerived(r);setDirty(true);render();renderCtx();return;}
+  if(mid){const a=r.polygon[i],b=r.polygon[(i+1)%r.polygon.length];
+    r.polygon.splice(i+1,0,[(a[0]+b[0])/2,(a[1]+b[1])/2]);i=i+1;render();}
+  vDrag={i:i,moved:false};}
+function vMove(ev){if(!vDrag||!vSel)return;const r=G.rooms[vSel],q=r.polygon;
+  const p=snapVertex(q,vDrag.i,evToUser(ev),ev);q[vDrag.i]=[Math.round(p[0]*10)/10,Math.round(p[1]*10)/10];vDrag.moved=true;
+  const po=svg.querySelector('polygon[data-id="'+vSel+'"]');if(po)po.setAttribute('points',q.map(v=>v[0]+','+v[1]).join(' '));
+  const c=svg.querySelector('circle.vh[data-i="'+vDrag.i+'"]');if(c){c.setAttribute('cx',q[vDrag.i][0]);c.setAttribute('cy',q[vDrag.i][1]);}}
+function vUp(){if(!vDrag)return;const r=G.rooms[vSel];const moved=vDrag.moved;vDrag=null;
+  justPanned=true;setTimeout(()=>justPanned=false,0);
+  if(!moved){render();return;}
+  if(selfCross(r.polygon)){undo();toast('변이 꼬였습니다 — 되돌림');return;}
+  refreshDerived(r);setDirty(true);render();renderCtx();}
+function drawVertexHandles(){if(!vSel||!G.rooms[vSel])return;const q=G.rooms[vSel].polygon,sc=scr(),n=q.length;
+  const g=el('g',{id:'vhandles'},svg);
+  if(false)q.forEach((p,i)=>{const b=q[(i+1)%n],s=5*sc;   // 변 가운데 네모 숨김 — 꼭짓점으로 보여 헷갈림(추가는 ➕ 도구)
+    const m=el('rect',{class:'vmid',x:(p[0]+b[0])/2-s,y:(p[1]+b[1])/2-s,width:2*s,height:2*s,'data-i':i},g);
+    m.addEventListener('mousedown',ev=>startVDrag(ev,i,true));m.addEventListener('click',ev=>ev.stopPropagation());});
+  q.forEach((p,i)=>{const c=el('circle',{class:'vh',cx:p[0],cy:p[1],r:7*sc,'data-i':i},g);
+    c.addEventListener('mousedown',ev=>startVDrag(ev,i,false));c.addEventListener('click',ev=>ev.stopPropagation());});}
+// 네모로 단순화: 거의 일직선인 꼭짓점을 지우고(계단 펴기) 각 변을 가장 가까운 벽 방향 직선으로 맞춘다.
+function snapPoly(q,D){const n=q.length,L=[];
+  for(let i=0;i<n;i++){const a=q[i],b=q[(i+1)%n],len=Math.hypot(b[0]-a[0],b[1]-a[1]);if(len<1e-6)continue;
+    let ea=((Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI)%180+180)%180;
+    let t=D[0],bd=1e9;for(const d of D){let x=Math.abs(ea-d)%180;x=Math.min(x,180-x);if(x<bd){bd=x;t=d;}}
+    const nn=[-Math.sin(t*Math.PI/180),Math.cos(t*Math.PI/180)],m=[(a[0]+b[0])/2,(a[1]+b[1])/2];
+    L.push({t:t,c:nn[0]*m[0]+nn[1]*m[1],w:len,v:b});}
+  let ch=true;while(ch&&L.length>2){ch=false;for(let i=0;i<L.length;i++){const j=(i+1)%L.length;
+    if(L[i].t===L[j].t&&Math.abs(L[i].c-L[j].c)<=4){const w=L[i].w+L[j].w;
+      L[i]={t:L[i].t,c:(L[i].c*L[i].w+L[j].c*L[j].w)/w,w:w,v:L[j].v};L.splice(j,1);ch=true;break;}}}
+  if(L.length<3)return null;const out=[];
+  for(let i=0;i<L.length;i++){const A=L[i],B=L[(i+1)%L.length];
+    const n1=[-Math.sin(A.t*Math.PI/180),Math.cos(A.t*Math.PI/180)],n2=[-Math.sin(B.t*Math.PI/180),Math.cos(B.t*Math.PI/180)];
+    const det=n1[0]*n2[1]-n1[1]*n2[0];
+    if(Math.abs(det)>1e-6)out.push([(A.c*n2[1]-n1[1]*B.c)/det,(n1[0]*B.c-A.c*n2[0])/det]);
+    else for(const [nn,cc] of [[n1,A.c],[n2,B.c]]){const d=nn[0]*A.v[0]+nn[1]*A.v[1]-cc;out.push([A.v[0]-d*nn[0],A.v[1]-d*nn[1]]);}}
+  const o2=[];for(const p of out){const r=[Math.round(p[0]*10)/10,Math.round(p[1]*10)/10];
+    if(!o2.length||o2[o2.length-1][0]!==r[0]||o2[o2.length-1][1]!==r[1])o2.push(r);}
+  if(o2.length>1&&o2[0][0]===o2[o2.length-1][0]&&o2[0][1]===o2[o2.length-1][1])o2.pop();
+  return o2.length>=3?o2:null;}
+function thin(q,tol){q=q.slice();let ch=true;while(ch&&q.length>3){ch=false;let bi=-1,bd=tol;
+  for(let i=0;i<q.length;i++){const a=q[(i-1+q.length)%q.length],b=q[i],c=q[(i+1)%q.length];
+    const L=Math.hypot(c[0]-a[0],c[1]-a[1])||1,d=Math.abs((c[0]-a[0])*(a[1]-b[1])-(a[0]-b[0])*(c[1]-a[1]))/L;
+    if(d<bd){bd=d;bi=i;}}
+  if(bi>=0){q.splice(bi,1);ch=true;}}return q;}
+function vSimplify(tol){if(!vSel)return;const r=G.rooms[vSel];
+  const nq=snapPoly(thin(r.polygon,tol),wallDirs());
+  if(!nq||selfCross(nq)){toast('단순화 실패 — 손으로 고쳐 주세요');return;}
+  pushUndo();const n0=r.polygon.length;r.polygon=nq;refreshDerived(r);setDirty(true);render();renderCtx();
+  toast('꼭짓점 '+n0+' → '+nq.length);}
+
+// ── ✏ 모양 새로 그리기: 벽 모서리를 차례로 클릭(각 선 벽 방향 스냅) → Enter.
+//    3점 + Enter = 직사각형(넷째 점 자동). 4점 이상 = 마지막 모서리 자동으로 닫음. 첫 점 클릭도 닫기.
+function nearVertex(u,skip){const sc=scr();let best=null,bd=10*sc;
+  for(const [id,r] of Object.entries(G.rooms||{})){if(id===skip||!r.polygon)continue;
+    for(const v of r.polygon){const d=Math.hypot(v[0]-u[0],v[1]-u[1]);if(d<bd){bd=d;best=[v[0],v[1]];}}}
+  return best;}
+function drawSnap(u,ev){if(!vDraw)return u;const P=vDraw.pts;
+  if(!vSnap||(ev&&ev.shiftKey))return u;
+  const nv=nearVertex(u,vDraw.target);if(nv)return nv;
+  if(!P.length)return u;const a=P[P.length-1],D=wallDirs();
+  let ea=((Math.atan2(u[1]-a[1],u[0]-a[0])*180/Math.PI)%180+180)%180,t=D[0],bd=1e9;
+  for(const d of D){let x=Math.abs(ea-d)%180;x=Math.min(x,180-x);if(x<bd){bd=x;t=d;}}
+  return projDir(a,t,u);}
+function startDraw(newRoom){pushUndo();undoStack.pop();   // 그리기 중엔 G 안 바꿈 — 끝날 때 기록
+  vDraw={pts:[],target:newRoom?null:vSel};render();renderCtx();
+  toast(newRoom?'새 방: 모서리를 차례로 클릭 → Enter':'모양 새로 그리기: 모서리를 차례로 클릭 → Enter (3점=직사각형)');}
+function drawClick(ev){const u=drawSnap(evToUser(ev),ev),P=vDraw.pts,sc=scr();
+  if(P.length>=3&&Math.hypot(u[0]-P[0][0],u[1]-P[0][1])<10*sc){finishDraw();return;}
+  P.push([Math.round(u[0]*10)/10,Math.round(u[1]*10)/10]);render();renderCtx();}
+function _ang(a,b){return ((Math.atan2(b[1]-a[1],b[0]-a[0])*180/Math.PI)%180+180)%180;}
+function _same(x,y){let d=Math.abs(x-y)%180;return Math.min(d,180-d)<=1;}
+function closeCorner(L,F,Lp,Fn){const D=wallDirs();   // Lp=L 앞 점, Fn=F 다음 점 — 같은 직선 되짚기 금지
+  let ea=((Math.atan2(F[1]-L[1],F[0]-L[0])*180/Math.PI)%180+180)%180;
+  for(const d of D){let x=Math.abs(ea-d)%180;if(Math.min(x,180-x)<=1)return null;}   // 이미 벽 방향 — 모서리 불필요
+  let best=null,bd=1e18;
+  const dl=Lp?_ang(Lp,L):null,df=Fn?_ang(F,Fn):null;
+  for(const a1 of D)for(const a2 of D){if(dl!==null&&_same(a1,dl))continue;if(df!==null&&_same(a2,df))continue;
+    const c=lineInt(L,a1,F,a2);if(!c)continue;
+    const d=Math.hypot(c[0]-L[0],c[1]-L[1])+Math.hypot(c[0]-F[0],c[1]-F[1]);if(d<bd){bd=d;best=c;}}
+  return best;}
+function finishDraw(){if(!vDraw)return;let P=vDraw.pts.slice();
+  if(P.length<3){toast('점이 3개 이상 필요합니다');return;}
+  if(P.length===3){const[a,b,c]=P;P.push([a[0]+c[0]-b[0],a[1]+c[1]-b[1]]);}
+  else{const cc=closeCorner(P[P.length-1],P[0],P[P.length-2],P[1]);if(cc)P.push(cc);}
+  P=thin(P.map(v=>[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]),0.6);   // 일직선·되짚는 점 제거
+  if(selfCross(P)){toast('선이 꼬였습니다 — 다시 그리세요');vDraw.pts=[];render();renderCtx();return;}
+  pushUndo();let id=vDraw.target;
+  if(id&&G.rooms[id]){G.rooms[id].polygon=P;refreshDerived(G.rooms[id]);toast('모양 교체: '+(G.rooms[id].role||'?')+' · 꼭짓점 '+P.length);}
+  else{id=newRoomId();G.rooms=G.rooms||{};
+    G.rooms[id]={role:addRole,base:addRole,polygon:P,fixtures:[],door_ids:[],window_ids:[],wall_ids:[],n_windows:0,has_window:false};
+    refreshDerived(G.rooms[id]);toast('새 방 추가: '+addRole);}
+  vDraw=null;vSel=id;setDirty(true);render();renderCtx();}
+function drawPreview(){if(!vDraw)return;const g=el('g',{id:'vdrawg'},svg),P=vDraw.pts,sc=scr();
+  if(P.length)el('polyline',{class:'vdraw',id:'vdrawline',points:P.map(v=>v[0]+','+v[1]).join(' ')},g);
+  P.forEach((v,i)=>el('circle',{class:'vdpt',cx:v[0],cy:v[1],r:(i?5:8)*sc},g));
+  el('line',{class:'vdraw',id:'vrubber',x1:P.length?P[P.length-1][0]:0,y1:P.length?P[P.length-1][1]:0,x2:0,y2:0,visibility:P.length?'visible':'hidden'},g);}
+
+// ── 도구: 추가(변 위 클릭) · 삭제(꼭짓점 클릭 / 상자로 여러 개) ──────────────
+function setVTool(t){vTool=t;vBox=null;render();renderCtx();}
+function addOnEdge(ev){if(!vSel||!G.rooms[vSel])return false;const q=G.rooms[vSel].polygon,u=evToUser(ev),sc=scr();
+  let bi=-1,bd=15*sc,bp=null;
+  for(let i=0;i<q.length;i++){const a=q[i],b=q[(i+1)%q.length],dx=b[0]-a[0],dy=b[1]-a[1],L2=dx*dx+dy*dy||1;
+    let t=((u[0]-a[0])*dx+(u[1]-a[1])*dy)/L2;t=Math.max(0,Math.min(1,t));const p=[a[0]+t*dx,a[1]+t*dy];
+    const d=Math.hypot(p[0]-u[0],p[1]-u[1]);if(d<bd){bd=d;bi=i;bp=p;}}
+  if(bi<0)return false;
+  pushUndo();q.splice(bi+1,0,[Math.round(bp[0]*10)/10,Math.round(bp[1]*10)/10]);
+  refreshDerived(G.rooms[vSel]);setDirty(true);render();renderCtx();return true;}
+function delVertices(idx){const r=G.rooms[vSel];if(!r)return;const keep=r.polygon.filter((v,i)=>idx.indexOf(i)<0);
+  if(keep.length<3){toast('꼭짓점은 3개 이상 남아야 합니다');return;}
+  if(selfCross(keep)){toast('지우면 선이 꼬입니다 — 조금씩 지우세요');return;}
+  pushUndo();r.polygon=keep;refreshDerived(r);setDirty(true);render();renderCtx();
+  toast('꼭짓점 '+idx.length+'개 지움 → '+keep.length+'개');}
+function boxStart(ev){vBox={a:evToUser(ev),b:evToUser(ev)};}
+function boxMove(ev){if(!vBox)return;vBox.b=evToUser(ev);let r=document.getElementById('vboxr');
+  if(!r)r=el('rect',{id:'vboxr',class:'vbox'},svg);
+  r.setAttribute('x',Math.min(vBox.a[0],vBox.b[0]));r.setAttribute('y',Math.min(vBox.a[1],vBox.b[1]));
+  r.setAttribute('width',Math.abs(vBox.b[0]-vBox.a[0]));r.setAttribute('height',Math.abs(vBox.b[1]-vBox.a[1]));}
+function boxEnd(){if(!vBox)return;const a=vBox.a,b=vBox.b,single=vBox.single;vBox=null;
+  justPanned=true;setTimeout(()=>justPanned=false,0);
+  const x0=Math.min(a[0],b[0]),x1=Math.max(a[0],b[0]),y0=Math.min(a[1],b[1]),y1=Math.max(a[1],b[1]);
+  if(x1-x0<3*scr()&&y1-y0<3*scr()){if(single!=null)delVertices([single]);else render();return;}
+  const q=G.rooms[vSel].polygon,idx=[];q.forEach((v,i)=>{if(v[0]>=x0&&v[0]<=x1&&v[1]>=y0&&v[1]<=y1)idx.push(i);});
+  if(!idx.length){render();toast('상자 안에 꼭짓점이 없습니다');return;}
+  delVertices(idx);}
+
 function newRoomId(){let mx=-1;for(const k in (G.rooms||{})){const n=parseInt(k,10);
   if(!isNaN(n)&&n>mx)mx=n;}return String(mx+1);}
 // 코너 스냅: 클릭점의 x·y를 각각 인접 방 폴리곤 꼭짓점 좌표 중 화면 14px 이내 가장 가까운 값에
@@ -1424,6 +1663,41 @@ function renderCtx(){
     c.innerHTML=h;
     const aR=document.getElementById('aR');if(aR)aR.onchange=()=>{addRole=aR.value;renderCtx();};
     const ac=document.getElementById('aclr');if(ac)ac.onclick=()=>{addPts=[];render();renderCtx();};
+  }else if(mode==='vertex'){
+    const dirs=wallDirs().map(d=>d+'°').join(' · ');
+    const TIP={move:'꼭짓점(흰 원)을 끌어 옮기기 · 벽 방향 스냅',add:'변 위를 클릭 → 그 자리에 꼭짓점 추가',
+      del:'꼭짓점 클릭 → 지우기 · <b>드래그로 상자</b> → 안의 꼭짓점 한꺼번에 지우기'};
+    let h='<div class="ctitle">✋ 꼭짓점 — 방 모양 고치기</div>'
+      +'<div class="vtools">'
+      +'<button data-t="move"'+(vTool==='move'?' class="on"':'')+'>✋ 이동 1</button>'
+      +'<button data-t="add"'+(vTool==='add'?' class="on"':'')+'>➕ 추가 2</button>'
+      +'<button data-t="del"'+(vTool==='del'?' class="on"':'')+'>➖ 삭제 3</button></div>'
+      +'<div class="help">'+(vSel?TIP[vTool]:'먼저 <b>방을 클릭</b>하세요')+'<br>'
+      +'<kbd>Ctrl+Z</kbd> 되돌리기 · <kbd>Ctrl+S</kbd> 저장 · <kbd>Esc</kbd> 선택 해제</div>';
+    if(vDraw){
+      h+='<div style="margin:6px 0;color:#e11d48"><b>✏ '+(vDraw.target?'모양 새로 그리기 — '+(G.rooms[vDraw.target].role||'?')+' #'+vDraw.target:'새 방 그리기 — '+addRole)+'</b><br>'
+        +'벽 모서리를 차례로 클릭 · 찍은 점 <b>'+vDraw.pts.length+'</b>개<br>'
+        +'<b>3점 + Enter = 직사각형</b>(사선도) · 4점 이상 + Enter = 마지막 모서리 자동으로 닫음 · 첫 점 클릭도 닫기<br>'
+        +'<kbd>Backspace</kbd> 마지막 점 지우기 · <kbd>Esc</kbd> 취소</div>'
+        +'<button class="bigbtn" id="vfin">✔ 완료 (Enter)</button>';
+    }else if(vSel&&G.rooms[vSel]){const r=G.rooms[vSel];
+      h+='<div style="margin:6px 0">선택: <b>'+(r.role||'?')+'</b> #'+vSel+' · 꼭짓점 '+r.polygon.length+'개</div>'
+        +'<details style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted)">더 보기 — 새로 그리기·단순화·스냅</summary>'
+        +'<button class="bigbtn ghost" id="vdraw" style="margin-top:6px">✏ 모양 새로 그리기 (E) — 모서리만 클릭, 3점=직사각형</button>'
+        +'<button class="bigbtn ghost" id="vsimp" style="margin-top:4px">▭ 네모로 단순화 (계단 펴기)</button>'
+        +'<button class="bigbtn ghost" id="vsimp2" style="margin-top:4px">변만 벽 방향으로 맞추기</button>'
+        +'<div class="help" style="margin-top:4px">벽 방향 스냅 <b>'+(vSnap?'켜짐':'꺼짐')+'</b> ('+dirs+') — <kbd>O</kbd> 토글 · <kbd>Shift</kbd> 자유</div></details>';
+    }else{
+      const opt=PALETTE.map(x=>'<option value="'+x+'"'+(x===addRole?' selected':'')+'>'+x+'</option>').join('');
+      h+='<div style="display:flex;gap:6px;align-items:center;margin:6px 0"><b>새 방 역할</b><select id="vR" style="flex:1">'+opt+'</select></div>'
+        +'<button class="bigbtn" id="vdraw">✏ 새 방 그리기 (E)</button>';}
+    c.innerHTML=h;
+    c.querySelectorAll('.vtools button').forEach(b=>b.onclick=()=>setVTool(b.dataset.t));
+    const bd=document.getElementById('vdraw');if(bd)bd.onclick=()=>startDraw(!vSel);
+    const bf=document.getElementById('vfin');if(bf)bf.onclick=finishDraw;
+    const vr=document.getElementById('vR');if(vr)vr.onchange=()=>{addRole=vr.value;};
+    const b1=document.getElementById('vsimp');if(b1)b1.onclick=()=>vSimplify(Math.max(8,12*scr()));
+    const b2=document.getElementById('vsimp2');if(b2)b2.onclick=()=>vSimplify(1.5);
   }else if(mode==='scale'){
     const s=curScale(),src=(G.meta&&G.meta.scale_source)||(s?'default':null);
     const a=totalAreaM2(s);
@@ -1450,7 +1724,7 @@ function renderCtx(){
     const rba=document.getElementById('rbatch');if(rba)rba.onclick=batchScale;
   }
 }
-function setMode(m){mode=m;sel=null;adjA=null;mergeSel=[];splitSel=null;cutPts=[];splitRoles=null;rulerPts=[];addPts=[];
+function setMode(m){mode=m;sel=null;vSel=null;vDrag=null;vDraw=null;vBox=null;adjA=null;mergeSel=[];splitSel=null;cutPts=[];splitRoles=null;rulerPts=[];addPts=[];
   document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',b.dataset.m===m));
   renderCtx();render();}
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>setMode(b.dataset.m));
@@ -1475,6 +1749,15 @@ document.addEventListener('keydown',ev=>{
   if(k==='h'){toggleOverlay();return;}
   if(k==='g'){toggleGeom();return;}
   if(k==='n'){setMode('add');return;}
+  if(k==='v'){setMode('vertex');return;}
+  if(mode==='vertex'){
+    if(vDraw){if(ev.key==='Enter'){finishDraw();return;}
+      if(ev.key==='Escape'){vDraw=null;render();renderCtx();toast('그리기 취소');return;}
+      if(ev.key==='Backspace'){vDraw.pts.pop();render();renderCtx();return;}}
+    if(k==='e'){startDraw(!vSel);return;}
+    if(k==='1'){setVTool('move');return;} if(k==='2'){setVTool('add');return;} if(k==='3'){setVTool('del');return;}
+    if(ev.key==='Escape'){vSel=null;render();renderCtx();return;}
+    if(k==='o'){vSnap=!vSnap;renderCtx();toast('벽 방향 스냅 '+(vSnap?'켜짐':'꺼짐'));return;}}
   if(k==='r'){setMode('role');return;} if(k==='m'){setMode('merge');return;} if(k==='d'){setMode('del');return;}
   if(k==='s'){setMode('split');return;} if(k==='l'){setMode('scale');return;}
   if(mode==='merge'){if(ev.key==='Enter'){doMerge();return;}if(ev.key==='Escape'){mergeSel=[];render();renderCtx();return;}}
@@ -1565,11 +1848,17 @@ function fit(){vb=bbox();svg.setAttribute('viewBox',vb.join(' '));}
 document.getElementById('fit').onclick=fit;
 document.getElementById('ovtog').onclick=toggleOverlay;
 let down=null,justPanned=false;
-svg.addEventListener('mousedown',ev=>{if(!vb)return;down=[ev.clientX,ev.clientY,vb.slice()];justPanned=false;});
+svg.addEventListener('mousedown',ev=>{if(!vb)return;
+  if(mode==='vertex'&&vTool==='del'&&vSel&&!vDraw&&!(ev.target.classList&&ev.target.classList.contains('vh'))){boxStart(ev);return;}
+  down=[ev.clientX,ev.clientY,vb.slice()];justPanned=false;});
 window.addEventListener('mousemove',ev=>{if(!down)return;const dx=ev.clientX-down[0],dy=ev.clientY-down[1];
-  if(!justPanned&&Math.abs(dx)+Math.abs(dy)<3)return;justPanned=true;svg.classList.add('panning');
+  if(!justPanned&&Math.abs(dx)+Math.abs(dy)<6)return;   // 클릭 중 손떨림(<6px)은 팬 아님justPanned=true;svg.classList.add('panning');
   const sc=down[2][2]/svg.clientWidth;vb[0]=down[2][0]-dx*sc;vb[1]=down[2][1]-dy*sc;
   svg.setAttribute('viewBox',vb.join(' '));});
+window.addEventListener('mousemove',vMove);
+window.addEventListener('mousemove',boxMove);
+window.addEventListener('mouseup',boxEnd);
+window.addEventListener('mouseup',vUp);
 window.addEventListener('mouseup',()=>{down=null;svg.classList.remove('panning');
   if(justPanned)setTimeout(()=>justPanned=false,0);});
 svg.addEventListener('wheel',ev=>{ev.preventDefault();if(!vb)return;const f=ev.deltaY>0?1.1:0.9;
@@ -1581,6 +1870,9 @@ svg.addEventListener('click',ev=>{
   if(justPanned||ev.target.tagName==='polygon')return;
   if(mode==='scale'){addRulerPt(ev);return;}
   if(mode==='add'){addPoint(ev);return;}
+  if(mode==='vertex'&&!vDraw&&!vSel){startDraw(true);drawClick(ev);return;}   // 방 선택 없이 빈 곳 클릭 = 새 방 그리기 시작
+  if(mode==='vertex'&&vDraw){drawClick(ev);return;}
+  if(mode==='vertex'&&vTool==='add'&&vSel){if(!addOnEdge(ev))toast('변 가까이 클릭하세요');return;}
   if(mode!=='split'||!splitSel||cutPts.length>=2)return;
   const u=evToUser(ev);
   cutPts.push(cutPts.length===1?snapPt(cutPts[0],u,ev):u);
@@ -1593,6 +1885,8 @@ svg.addEventListener('mousemove',ev=>{
   if(mode==='scale'&&rulerPts.length===1){
     const ln=document.getElementById('rulerprev');if(!ln)return;
     const u=evToUser(ev);ln.setAttribute('x2',u[0]);ln.setAttribute('y2',u[1]);return;}
+  if(mode==='vertex'&&vDraw&&vDraw.pts.length){const ln=document.getElementById('vrubber');
+    if(ln){const u=drawSnap(evToUser(ev),ev);ln.setAttribute('x2',u[0]);ln.setAttribute('y2',u[1]);}return;}
   if(mode==='add'&&addPts.length===1){
     const r=document.getElementById('addprev');if(!r)return;
     const u=snapAdd(evToUser(ev),ev),p=addPts[0];
@@ -1641,6 +1935,18 @@ def _dedup_route(kind, *a):
         return 500, json.dumps({"error": f"dedup: {e}"}, ensure_ascii=False), "application/json"
 
 
+def _ss_route(kind, *a):
+    """대표도면 슬라이드쇼(plan2graph.slideshow) — 2026-11-18. 매 요청 reload(서버 재시작 없이 고침)."""
+    try:
+        import importlib
+        from plan2graph import slideshow
+        importlib.reload(slideshow)
+        fn = slideshow.handle_get if kind == "get" else slideshow.handle_post
+        return fn(*a, _dedup_ctx())
+    except Exception as e:  # noqa: BLE001
+        return 500, json.dumps({"error": f"slideshow: {e}"}, ensure_ascii=False), "application/json"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 class H(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
@@ -1654,6 +1960,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         p = u.path
+        if p.startswith("/slideshow") or p.startswith("/api/slides"):
+            r = _ss_route("get", p, parse_qs(u.query))
+            if r:
+                return self._send(r[0], r[1], r[2])
         if p == "/dedup" or p.startswith("/api/dedup"):
             r = _dedup_route("get", p, parse_qs(u.query))
             if r:
@@ -1681,7 +1991,7 @@ class H(BaseHTTPRequestHandler):
                 with os.scandir(GRAPHS) as it:
                     for e in it:
                         nm = e.name
-                        if nm.startswith(("APT_", "DEH_", "ROW_")) and nm.endswith(".json"):
+                        if nm.startswith(("APT_", "DEH_", "ROW_", "LH_")) and nm.endswith(".json"):
                             ids.append(nm[:-5])
             except FileNotFoundError:
                 pass
@@ -1761,8 +2071,10 @@ class H(BaseHTTPRequestHandler):
             g = _enrich_doors(g)
             _derive_unit_meta(g)   # 평면도 구분·세대수 기본값(현관 수) 채워 표시
             edited = os.path.exists(os.path.join(EDITS, gid + ".json"))
+            _log_timing("open", gid, n_rooms=len(g.get("rooms") or {}))
             return self._send(200, json.dumps({"graph": g, "status": _status(g),
-                                               "edited": edited}, ensure_ascii=False))
+                                               "edited": edited, "wall_dirs": _wall_dirs(gid, g)},
+                                              ensure_ascii=False))
         if p.startswith("/api/png/"):
             gid = p[len("/api/png/"):]
             data = _png_bytes(gid)
@@ -1775,6 +2087,10 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         ln = int(self.headers.get("Content-Length", 0))
         raw = self.rfile.read(ln).decode("utf-8") if ln else "{}"
+        if u.path.startswith("/api/slides"):
+            r = _ss_route("post", u.path, raw)
+            if r:
+                return self._send(r[0], r[1], r[2])
         if u.path.startswith("/api/dedup"):
             r = _dedup_route("post", u.path, raw)
             if r:
@@ -1847,6 +2163,8 @@ class H(BaseHTTPRequestHandler):
                 _apply_house(g, _hc)
             _derive_unit_meta(g)   # 평면도 구분·세대수 기본값 확정 저장(필터 일관)
             _write_json(os.path.join(EDITS, gid + ".json"), g)
+            _log_timing("save", gid, n_rooms=len(g.get("rooms") or {}), held=_held,
+                        scale=g.get("scale_mm_per_px"))
             with _META_LOCK:
                 _REVIEW_CACHE.pop(gid, None)     # 다음 조회에서 새 meta 로 갱신
             return self._send(200, json.dumps({"ok": True, "held": _held, "status": _status(g)}, ensure_ascii=False))
