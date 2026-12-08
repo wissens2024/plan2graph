@@ -2385,3 +2385,200 @@ bbox 최소변으로 쟀더니 대각선 직선화가 만든 가늘고 긴 삼�
 3. `forbid` 모순 3건 정리(§8.20.5) — 지시 대기.
 4. 글자판독 3건(`창고`→펜트리, DEH `012fd71c_u0` 방5 · `014fa32b_u0` 방4 ·
    `27f2daee_u0` 방8)은 의도한 매핑이지만 원문과 다르다 — 분리 표기 대기.
+
+## §9 다국가 통일 벡터 스키마 — 대조표 (초안) [2026-12-08]
+
+**목적**: 나라별 공개 도면 데이터(한국 AI-Hub 보정본 · ResPlan/ModRes · Swiss Dwellings · RPLAN)를 **하나의 학습용
+벡터 형식**으로 변환한다. 논문 1(데이터)의 뼈대이자 논문 2(나라별 사전학습 비교 · 도면화)의 입력이다.
+설계 근거: ADR-0013(country·dataset·label_schema 메타 + 통합 어휘 — 미완 follow-up ①②를 여기서 수행).
+원천 위치: 한국 = `data/staging/corrected/edits`(g-0.4) · 외부 = `data/raw/external/`(README 참조) · RPLAN = `data/raw/rplan`.
+
+### 9.1 원천 형식 (실물 확인, 2026-12-08)
+
+| | **한국(AI-Hub 보정본)** | **ResPlan** | **ModRes** | **Swiss Dwellings v3** | **RPLAN** |
+|---|---|---|---|---|---|
+| 나라·출처 | 한국 · AI-Hub 건축도면(71465) + 사람 보정 | 남아시아 · 부동산 매물 렌더에서 CV 복원 | ResPlan 정제판 | 스위스 · 실제 아파트 모델 | 중국 · 부동산 도면 |
+| 규모 | 보정본 38,225 파일(고유 평면은 그보다 훨씬 적음, §8.21) | 17,107 | 8,431 | 45,175 세대 / 13,905 층 | 80,788 |
+| 파일 형식 | JSON(g-0.4) | 피클(dict, shapely) | JSON geometry + 그래프 CSV/JSON + 3D BREP | CSV(WKT 미터) 4개 | 256² 인덱스 PNG + .mat(Graph2Plan) |
+| 단위 | 픽셀 + `scale_mm_per_px` | 픽셀(≈5 cm 격자, 면적으로 미터 역산) | 미터(ResPlan 상속) | **미터** | 픽셀(축척 없음) |
+| 라이선스 | AI-Hub 이용정책(재배포·국외 제공은 승인) | 데이터 CC BY 4.0 / 코드 MIT | MIT | CC BY 4.0 | 연구용·재배포 금지 |
+
+### 9.2 요소별 보유 여부
+
+표기: ●=원본에 있음 · ◐=일부 · ○=없음 · M=기계가 만든 값 · H=사람이 만든 값. 근거: 한국은 표본 2,000장 실측(2026-12-08),
+외부는 LITERATURE §7.5·§7.8 실측 + 이번 README/필드 확인.
+
+| 요소 | 한국 | ResPlan | ModRes | Swiss | RPLAN |
+|---|---|---|---|---|---|
+| 방 다각형(개별 인스턴스) | ● (H/M 보정) | ● 그래프 노드 | ● | ● AREA(ROOM·BATHROOM…) | ● rBoundary |
+| 방 역할 어휘 | 25역할(전실·실외기실·대피공간·펜트리 등 한국 고유) | 17클래스 | 7종(정수) | subtype ~20종 | 13종(0–12) |
+| 벽 기하 | ◐ 벽 선분 141/평면 + **두께는 방 다각형 간격에 내재** | ● MultiPolygon | ● | ● WALL 150만 폴리곤 | ◐ 이미지 픽셀 / .mat은 벽 공유(두께 없음) |
+| **벽 두께 값** | ⚠ 필드는 **고정값**(외 200·내 120·개방 0 mm, M) — 실측 아님 | 평면당 스칼라 1개(`wall_depth`) | ResPlan 상속 | 기하에 내재(가변) | ○ |
+| 문 위치·폭 | ● 폭 m 단위 | ● 폴리곤 | ● | ● DOOR 34.6만 · ENTRANCE_DOOR | ◐ 이미지(정문·내부문 픽셀) |
+| **문 스윙(경첩)** | ◐ **35.6%**(표본, 원본 호에서 복원) | ○ | ○ | ○ | ○ |
+| 창 | ● 위치·폭 | ● 폴리곤 | ● | ● WINDOW 26만 + **높이·하단고** | ○ |
+| 축척(실측) | ● 89.7%(표본) — 사람 입력 위주 | ◐ 면적 역산 | ● | ● 미터 | ○ |
+| 연결 관계 | ● door/open/wall | ● via_door/adjacency/direct/via_window | ● 3종 그래프 | ◐ 기하로 도출 | ● rEdge |
+| 위생기구·가구 | ◐ 5종(OBJ) | ○ | ○ | ● SINK·TOILET·BATHTUB·SHOWER·KITCHEN | ○ |
+| 층·층고 | ○ | ○ | ○(3D는 가정) | ● floor_id·elevation | ○ |
+| 단위 | 세대(층 도면은 세대 분해) | 세대 | 세대 | 세대·층·건물·단지 | 세대 |
+| 중복 처리 | 그룹 서명(§8.21) | ○ | ● 제거 | (미확인) | (미확인) |
+
+### 9.3 통일 스키마 v0 (제안)
+
+g-0.4를 기준으로 하고, 나라 공통으로 아래만 필수로 둔다. 나머지는 선택 필드.
+
+- `meta`: `country`, `dataset`, `source_id`, `housing_type`, `label_schema`, `unit`(세대/층), `license`
+- `rooms[]`: `id`, `polygon`(**미터**, 벽 안쪽 면), `role_native`(원천 라벨 그대로), `role`(통합 어휘), `area_m2`
+- `walls[]`: `id`, `segment` 또는 `polygon`(미터), `thickness_m`, `kind`(exterior/interior)
+- `openings[]`: `id`, `type`(door/entrance/window/open), `position`, `width_m`, `wall_id`, `hinge`/`swing`(선택), `sill_m`/`height_m`(선택)
+- `edges[]`: `from`, `to`, `via`(door/open/wall/window)
+- `fixtures[]`(선택): `type`, `polygon`
+- **`availability`**: 요소마다 `source|machine|human|absent` — 나라별 결손이 실험 변수가 된다(논문 2의 통제 실험)
+- **`provenance`**: 값 단위 출처(§8.12 출처 회계 원칙을 그대로 확장)
+
+### 9.4 바로 처리할 것
+
+1. **한국 벽 두께 재산정**: 고정값 대신 이웃 방 다각형 간격 + 축척으로 `thickness_m` 계산(측정 후 분포 보고).
+2. **통합 역할 어휘 + 매핑표**: 한국 25 · ResPlan 17 · Swiss ~20 · RPLAN 13 → 공통 어휘(원천 라벨은 `role_native`로 보존).
+3. **변환기 순서**: ResPlan(안전 Unpickler) → Swiss(WKT, 세대 단위로 묶기) → RPLAN(.mat) → 한국(g-0.4 → 미터 변환).
+4. 각 변환 후 `availability` 전수 측정표를 이 절에 추가.
+
+### 9.5 한국 내벽 두께 — 전수 측정 결과 (읽기 전용, 2026-12-08)
+
+방법: 이웃한 두 방 다각형의 마주 보는 평행 변 사이 거리(각도 3° 이내, 겹침 0.30 m 이상, 0.02–0.80 m)를 겹침 길이 가중 중앙값으로 계산. 스크립트 `wall_gap_measure.py`, 요약 `wall_gap_summary.py` (174 `/tmp/wall_gap_full.csv`).
+대상: edits 38,225장 중 축척 없음 4,347장·제외 143장 → 방 쌍이 있는 도면 33,676장, 방 쌍 1,010,718개.
+
+| 분류 (`thickness_source` 후보) | 방 쌍 | 비율 | 뜻 |
+|---|---|---|---|
+| room_gap (80–300 mm) | 578,615 | 57.2% | 벽 두께로 사용. 중앙값 149 mm (p10 98 · p90 250) |
+| polygon_error (<80 mm) | 31,771 | 3.1% | 다각형이 벽면에 안 붙음. 도면 10,446장 (3쌍 이상 3,651장) |
+| window_wall_upper (300–450, 창·발코니 경계) | 52,679 | 5.2% | §8.25 안쪽 규칙 때문에 창틀 깊이 포함 → 상한값 |
+| 300–450, 창 아님 | 30,800 | 3.0% | 실외기실·욕실 주변 등. 구조벽 또는 작은 빈 공간 — 미분류 |
+| void (>450 mm) | 55,869 | 5.5% | 설비 공간·수납 등 이름 없는 공간 (욕실–현관 6,787 · 욕실–주방 4,450 · 펜트리–현관 4,095) |
+| unmeasured | 260,984 | 25.8% | 마주 보는 평행 변 없음. 대부분 open 경계(벽 없는 통로) 173,423 · door 73,668 |
+
+경계별 room_gap 중앙값: door 135 · open 138 · 벽만 165 · window 202 mm.
+보호 대상(사람이 그린 방 `human_vertex` 또는 승인 보정본)이 걸린 쌍 3,195개(0.3%)는 적용 시 쓰지 않는다.
+외벽은 이 방법으로 잴 수 없다 → 원본 이미지 벽 픽셀 폭으로 별도 측정(미착수).
+
+**적용 (2026-12-08, 사용자 승인).** 벽 단위로 다시 측정해 기록했다(`wall_thick_apply.py`, 방 쌍이 아니라 각 내벽 선분을 사이에 둔 두 방의 마주 보는 면 거리).
+- 새 필드: `walls[].thickness_source` ∈ {room_gap, polygon_error, window_wall_upper, thick_unverified, void, default}, `walls[].thickness_mm_measured`(room_gap일 때만), `provenance.wall_thickness`(방법·날짜). **`thickness_mm`는 바꾸지 않았다** (학습·렌더가 읽는 고정값).
+- 결과: 기록한 도면 38,033장. 내벽 room_gap **404,203개**(중앙값 139 mm, p10 96 · p90 229) · polygon_error 25,411 · thick_unverified 8,072 · void 7,624 · window_wall_upper 3,761 · default 765,824. 외벽 3,077,067개는 전부 default.
+- default가 많은 이유: 한쪽에만 방이 있는 내벽(반대편이 이름 없는 공간)과 0.3 m 미만의 벽 끝 짧은 선분은 마주 보는 면이 없다.
+- 건드리지 않은 것: 승인 보정본 46장(파일 전체), 사람이 그린 방(`human_vertex`)에 닿은 벽 64,599개, 제외 143장, open 벽. 축척 없는 4,319장은 default만 기록.
+- 백업 `data/staging/_backups/edits_pre_wallthick_20261208.tar.gz` (38,225개). 표본 300장을 백업과 대조해 새 필드 외 차이 0. 파일 수정 시각은 유지(에디터 목록 순서 보존).
+- 주의: 에디터에서 다시 저장한 도면은 브라우저가 보낸 그래프로 덮이므로 새 필드가 빠질 수 있다. 스크립트는 다시 돌려도 같은 결과(멱등)라 주기적으로 재실행하면 된다.
+
+### 9.6 방 역할 어휘 통일 대조표 (초안, 2026-12-08)
+
+**원천 어휘 실측.** 한국 = 보정본 38,082장(제외 뺌)의 방 636,207개. Swiss = `geometries.csv` 중 entity_type=area 전체(주거 442,019 · 공용 78,120 · 상업 2,025 포함). ResPlan = 피클 17,107장(제한 Unpickler). ModRes = `Geometry/2D` 8,431장. RPLAN = 카테고리 정의만(개수 미집계).
+
+| 원천 | 방 어휘 수 | 특징 |
+|---|---|---|
+| 한국 | 22종 사용 (코덱 25종) | 가장 세분. 전실·실외기실·대피공간·펜트리·파우더룸·알파룸 등 한국 고유. 코덱의 화장실·전용욕실·전용화장실은 **보정본에 0개**(욕실로 통일됨) |
+| Swiss | 주거 관련 약 20종 (전체 79종) | 복도·창고·계단·승강기·샤프트·로지아 구분. `ROOM` 83,715개는 용도 미지정 방(대부분 침실로 추정, 미확인) |
+| RPLAN | 13종 | 침실을 안방·자녀방·두번째방·손님방으로 나눔. 복도 없음(거실에 흡수) |
+| ResPlan | 방 7종 (+ inner·land 외곽) | 복도·현관·드레스룸 없음 → 거실 영역에 섞여 있음 |
+| ModRes | 방 4종 | living·bedroom·bathroom·kitchen만. 발코니·창고도 버림 |
+
+**통일 어휘 v0** — 두 단계로 둔다. `role`(세부, 한국 수준)과 `family`(나라 간 학습용 굵은 묶음). 원래 이름은 항상 `role_native`로 보존한다.
+
+| family | role (통일) | 한국 (개수) | Swiss (개수) | RPLAN | ResPlan (개수) | ModRes (개수) |
+|---|---|---|---|---|---|---|
+| LIVING | living | 거실 40,617 | LIVING_ROOM 8,486 · LIVING_DINING 24,435 | LivingRoom | living 29,788 | living 8,508 |
+| LIVING | dining | — (거실·주방에 포함) | DINING 1,322 | DiningRoom | — | — |
+| KITCHEN | kitchen | 주방 40,516 | KITCHEN 44,477 · KITCHEN_DINING 44 | Kitchen | kitchen 17,023 | kitchen 8,431 |
+| BEDROOM | bedroom_master | 안방 36,414 | — | MasterRoom | — | — |
+| BEDROOM | bedroom | 침실 94,915 | BEDROOM 23,180 · ROOM 83,715(용도 미지정) | ChildRoom · SecondRoom · GuestRoom | bedroom 40,785 | bedroom 19,266 |
+| BEDROOM | study | — | OFFICE 376 · STUDIO 7 | StudyRoom | — | — |
+| BEDROOM | flex | 알파룸 10,558 · 다목적공간 7,825 | — | — | — | — |
+| BATH | bathroom | 욕실 82,539 | BATHROOM 70,317 · SANITARY_ROOMS 95 | Bathroom | bathroom 49,834 | bathroom 18,940 |
+| BATH | powder_room | 파우더룸 14,785 | — | — | — | — |
+| BATH | laundry | 세탁실 75 | WASH_AND_DRY_ROOM 334 | — | — | — |
+| STORAGE | dressroom | 드레스룸 37,798 | CLOAKROOM 10 | Walk-in | — | — |
+| STORAGE | pantry | 펜트리 34,793 | — | — | — | — |
+| STORAGE | storage | — | STOREROOM 19,072 · BASEMENT_COMPARTMENT 1,004 | Storage | storage 1,788 | — |
+| CIRCULATION | entrance | 현관 41,187 | (ENTRANCE_DOOR는 문) · FOYER 10 | Entrance | — (front_door는 문) | — |
+| CIRCULATION | corridor | 복도 40,894 | CORRIDOR 63,514 · CORRIDORS_AND_HALLS 541 | — | — | — |
+| CIRCULATION | vestibule | 전실 680 | — | — | — | — |
+| OUTDOOR | balcony | 발코니 97,667 (테라스는 발코니로 통일됨) | BALCONY 43,720 · LOGGIA 4,670 · TERRACE 640 · WINTERGARTEN 354 | Balcony | balcony 20,902 · veranda 1,365 | — |
+| SERVICE | ac_room | 실외기실 34,981 | — | — | — | — |
+| SERVICE | refuge | 대피공간 8,414 | — (SHELTER 39는 민방위 대피소, 다른 것) | — | — | — |
+| SERVICE | shaft | 구조물(보정본 0) | SHAFT 100,389 · TECHNICAL_AREA 190 · LIGHTWELL 539 | — | — | — |
+| COMMON | stair | 계단실 1,615 | STAIRCASE 12,903 | — | stair 975 | — |
+| COMMON | elevator | 엘리베이터 20 | ELEVATOR 11,313 | — | — | — |
+| COMMON | elevator_hall | 엘리베이터홀 3,280 | LOBBY 135 | — | — | — |
+| OTHER | other | 기타 6,630 · 실외 4 | NOT_DEFINED 1,125 · VOID 3,221 · 비주거 용도 전부 | — | garden 830 · parking 335 · pool 1 | — |
+
+**규칙.**
+1. 원천이 더 굵으면 **억지로 쪼개지 않는다.** ResPlan의 living에는 복도·현관이 섞여 있지만 통일본에서 corridor를 만들어 내지 않고, `availability.corridor = absent`로 적는다. 학습 시 나라 간 비교는 `family` 단위로 한다.
+2. 원천이 더 잘면 **묶되 원래 이름을 남긴다** (RPLAN 자녀방·손님방 → bedroom, `role_native` 보존).
+3. 이름이 같아도 뜻이 다르면 묶지 않는다 (Swiss SHELTER ≠ 한국 대피공간).
+4. Swiss `ROOM`은 bedroom으로 넣되 `role_confidence = inferred`로 표시한다. 침실 비율 검증은 미착수.
+5. Swiss는 `unit_usage = RESIDENTIAL`인 세대만 변환 대상으로 한다 (공용·상업 공간은 세대 밖).
+
+**아직 열린 것.** (a) Swiss `ROOM`의 실제 용도 확인(창·면적으로 표본 검사) (b) RPLAN 카테고리별 개수 집계 (c) 한국 코덱 어휘(25종)와 통일 role의 대응을 코드로 옮길 위치 — 변환기 작업 때 함께 정한다.
+
+### 9.7 ResPlan → 통일 스키마 변환 (u-0.1, 2026-12-08)
+
+코드 `src/plan2graph/unified/` (`roles.py` 역할 대조표 · `resplan.py` 변환기). 원본 `data/raw/external/resplan/ResPlan.zip`(sha256 10f8034b…)은 읽기만 한다.
+결과 `data/staging/unified/resplan/` — 17,107개 JSON + `_manifest.csv` + `_report.json` (174 MB, git 제외 경로). 재실행: `python -m plan2graph.unified.resplan`.
+
+- **축척**: m/px = √(area ÷ inner 면적). 3,000장 검증에서 문 길이 중앙 0.99 m(p10 0.90·p90 1.12), 벽 0.24 m. `net_area`로 하면 침실이 7~36 m²로 흩어져 쓰지 않았다. 문 폭 중앙값이 0.6–1.3 m 밖인 447장은 `scale_check = scale_suspect`로 표시(고치지 않음), 문 없는 4장은 `no_doors`.
+- **원본 결함 1 — 같은 욕실이 두 번**: 4,852장(28%)에서 그래프·카테고리 모두 똑같은 욕실 다각형이 중복(9,004개). 하나만 남기고 연결을 그쪽으로 옮겼다. 지운 id는 `provenance.dropped_duplicates`.
+- **원본 결함 2 — 그래프가 일부 공간을 빠뜨림**: 베란다·계단·창고·정원·주차 다각형 대부분과 거실 조각이 그래프 노드에 없다. 1 m² 이상인 5,173개는 연결 없는 방(`in_graph: false`)으로 넣고, 1 m² 미만 조각 11,831개는 버렸다(개수 기록). 창고 다각형 중 그래프 방 안에 절반 넘게 들어가는 것은 넣지 않았다(이미 그 방 면적에 포함).
+- **결과 방 수**: 욕실 40,830 · 침실 40,785 · 발코니 22,234 · 거실 18,008 · 주방 17,023 · 기타 1,162 · 계단 937 · 창고 841. 침실·주방은 원본 카테고리 수와 정확히 같고, 욕실 = 49,834 − 중복 9,004.
+- **보유 표시**(`availability`): 복도·현관 방·드레스룸·벽 종류·문 스윙·창 높이·위생기구·중복 정제 = absent, 벽 두께 = source_uniform(평면당 하나), 연결 = source_partial.
+- **변환 안 한 것**: ModRes가 한 중복 평면 제거(17,107→8,431)는 적용하지 않았다. 학습 split 전에 ModRes 목록 또는 우리 서명으로 따로 처리한다.
+- 육안 확인: 6장 렌더(벽·문·창·현관 위치와 치수 정상). 원본에 있는 방 겹침은 그대로 둔다.
+
+### 9.8 Swiss Dwellings → 통일 스키마 변환 (u-0.1, 2026-12-08)
+
+코드 `src/plan2graph/unified/swiss.py` (+ `roles.py`에 swiss 대응 추가). 원본 zip은 읽기만 한다(md5 3b7915ec…).
+결과 `data/staging/unified/swiss/` — 세대 44,894개 JSON + `_manifest.csv` + `_report.json` (719 MB, git 제외). 재실행: `python -m plan2graph.unified.swiss`.
+
+- **대상**: `apartment_id`가 있고 `unit_usage = RESIDENTIAL`인 행만. 세대 = apartment_id(여러 층 세대 1,672개는 방마다 floor_id 보존).
+- **결과**: 방 442,019(원본 주거 면적 행 수와 같음) · 벽·난간·기둥 · 개구부 599,341 · 위생기구·주방 등 265,569 · 문 연결 308,998.
+- **벽 두께**: 벽 다각형마다 직접 잼(최소 회전 사각형 짧은 변). 길이 0.5 m 이상 벽: p10 0.08 · 중앙 0.17 · p90 0.39 m(표본 3,000세대).
+- **연결**: 원본에 없음 → 문 다각형(+5 cm)이 같은 층의 방 정확히 2개에 닿으면 문 연결로 만든다(`machine`). 표본에서 문의 97.7%가 방 2개에 연결. 0개·3개 이상 닿는 문은 기록만 한다.
+- **역할**: `ROOM` 82,618개 → bedroom, `role_confidence = inferred`(검증 미착수). 대응 없는 1,276개 → other.
+- **중복**: 지우지 않고 `meta.dup_group`(방 기하 그대로의 해시)으로 묶음. **44,894세대 → 기하가 다른 것 26,182개.** 1개짜리 18,448 · 2~5개 7,090 · 6개 이상 644 그룹. 같은 평면을 여러 층에 쓴 경우다. 학습/평가 split은 이 그룹 단위로 나눈다. (기하 해시라 회전·대칭 사본은 아직 못 잡는다.)
+- 육안 확인: 3세대 렌더(벽·문·창·현관·기구 위치 정상, 건물 실제 방향대로 기울어 있음).
+
+**데이터 수 부풀림에 대한 기준(2026-12-08 사용자 질문).** 파일 수 ≠ 독립 표본. 논문 헤드라인은 **고유 평면 수**로 하고 파일 수는 병기한다: 우리 gated 10,383 → 고유 2,736 · ResPlan 17,107 → ModRes 8,431 · Swiss 44,894 → 26,182(정확 일치 기준). 중복은 지우지 않고 그룹으로 표시해 split 누수만 막는다.
+
+### 9.9 RPLAN → 통일 스키마 변환 (u-0.1, 2026-12-08)
+
+코드 `src/plan2graph/unified/rplan.py`. 원본 = Graph2Plan `data/raw/rplan/Network/data.mat`(80,788 평면; 174에는 원본 PNG 없음). 결과 `data/staging/unified/rplan/` (321 MB, git 제외). **RPLAN은 연구용·재배포 금지 → 변환본도 내부용.**
+
+- **원본에 있는 것**: 방별 직교 다각형(256 px 격자), 방 종류 13종, 방 인접(문/개방 구분 없음 → `via: adjacent`), 세대 외곽선과 현관문 표시. 거실 + 다른 방 면적 합 = 외곽선 면적(표본 8장 겹침 0).
+- **없는 것**: 축척(좌표는 px 그대로, 추정하지 않음), 벽·두께(방이 경계를 공유), 내부 문, 창, 위생기구, 복도.
+- **현관문**: 표시점 2개 66,292장 → 선분(중앙 12 px) · 표시점 1개 14,127장 → 점만(이웃 점까지 길이가 5~75 px로 일정하지 않아 폭 미상) · 없음 369장.
+- **방 수**: 침실 104,744 · 욕실 97,002 · 발코니 86,528 · 거실 80,788 · 안방 80,444 · 주방 77,719 · 서재 14,974 · 창고 3,347 · 식당 1,304 · 드레스룸 1,042 · 현관 288. 다각형 오류 258개 제외, NaN 점 제거 93건.
+- **중복**: 방 기하가 정확히 같은 것 기준 80,788 → **75,578**. 외곽선만 같은 것 기준 74,811. (회전·대칭 사본은 아직 못 잡음.)
+
+### 9.10 한국 보정본 → 통일 스키마 변환 (u-0.1, 2026-12-08)
+
+코드 `src/plan2graph/unified/korea.py`. 원본 `data/staging/corrected/edits`는 읽기만 한다. 결과 `data/staging/unified/korea/` (1.5 GB, git 제외). **보정이 진행 중이므로 매번 edits 전체를 다시 읽어 폴더를 통째로 다시 만든다(임시 폴더에 쓰고 마지막에 교체)** — 보정이 끝나면 한 번 더 돌리면 된다. 재실행: `python -m plan2graph.unified.korea`.
+
+- **결과**: 38,082장(제외 143장 뺌). 미터 33,735 · 축척 없어 px 그대로 4,347. 방 636,207개 — 역할별 수가 §9.6 원천 실측과 정확히 같다.
+- **필드**: 방마다 `edited_by`(사람이 꼭짓점 편집 = human, 나머지 machine) · 벽 `thickness_m`(§9.5 실측, 없으면 null) + `thickness_default_m`(고정값) · 문 291,957개 중 경첩·열림 방향 있는 것 103,773(35.5%) · 창 · 위생기구 · 연결.
+- **중복**: `meta.dup_group` = `same_drawing_groups.csv` 대표 도면(§8.21 고정 기준). 38,082장 → **7,906 그룹**. gated 플래그 붙은 도면 10,208장 → 2,025 그룹.
+  ⚠ 이 숫자는 §8.14의 "gated 10,383 → 고유 2,736"과 기준이 다르다(그쪽은 서명 해시 기준, gated 목록 일부가 edits에 없거나 제외됨). 논문에 쓸 고유 평면 수는 어느 기준으로 할지 정한 뒤 한 번 더 잰다.
+- 라이선스: AI-Hub 파생 → 내부용, 재배포는 승인 후.
+
+### 9.11 네 원천 변환 요약 (2026-12-08)
+
+| | 한국 | Swiss | ResPlan | RPLAN |
+|---|---|---|---|---|
+| 변환 수 | 38,082 | 44,894 | 17,107 | 80,788 |
+| 고유(중복 그룹) | 7,906 (§8.21 기준) | 26,182 (기하 일치) | 8,431 (ModRes, 미적용) | 75,578 (기하 일치) |
+| 좌표 | m (89%) / px | m | m (면적으로 역산) | px (축척 없음) |
+| 방 역할 | 20종 사용 | 13종 | 8종 | 11종 |
+| 벽 두께 | 내벽 일부 실측 | 벽마다 기하 | 평면당 1값 | 없음 |
+| 문 / 경첩 | 있음 / 35.5% | 있음 / 없음 | 있음 / 없음 | 현관만 / 없음 |
+| 창 / 높이 | 있음 / 없음 | 있음 / **있음** | 있음 / 없음 | 없음 |
+| 위생기구 | 일부 | 있음 | 없음 | 없음 |
+| 연결 | 문·개방·벽 구분 | 문만(기하로 만듦) | 4종(일부 누락) | 인접만 |
+| 공개 | AI-Hub 승인 필요 | CC BY 4.0 | CC BY 4.0 | 연구용·재배포 금지 |
