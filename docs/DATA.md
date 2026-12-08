@@ -2768,3 +2768,12 @@ g-0.4를 기준으로 하고, 나라 공통으로 아래만 필수로 둔다. �
 | 위생기구 | 일부 | 있음 | 없음 | 없음 |
 | 연결 | 문·개방·벽 구분 | 문만(기하로 만듦) | 4종(일부 누락) | 인접만 |
 | 공개 | AI-Hub 승인 필요 | CC BY 4.0 | CC BY 4.0 | 연구용·재배포 금지 |
+
+### 9.12 Swiss `ROOM` 검증 → 역할 25번째 `room_unspecified` (2026-12-08, 사용자 승인)
+
+전수 44,894세대 측정(`scratchpad/swiss_room_check.py`, 읽기 전용):
+- `ROOM`과 `BEDROOM`은 한 세대에 거의 같이 안 나온다(219세대). 단지(site)마다 둘 중 하나만 쓴다(ROOM만 1,010 · BEDROOM만 309 · 둘 다 136) → **표기 관행 차이**.
+- 거실 라벨이 있는 세대의 ROOM: 면적 중앙 14.4 m²(BEDROOM 14.0) · 창 92.1%(93.9) · 문 98.3%(99.3) → **침실과 같다.**
+- 거실 라벨이 없는 세대 12,023개: ROOM만 있고 가장 큰 ROOM 중앙 19.5 m²(LIVING_ROOM 20.6) → **거실이 ROOM 중 하나로 들어 있다.** 1·2위 크기 비 p10 = 1.0이라 기하로 어느 것인지 못 가른다(렌더 4세대로 확인).
+
+조치: 거실 라벨이 없는 세대의 ROOM → `room_unspecified`(family `HABITABLE`, `role_confidence: unspecified`), 거실 라벨이 있는 세대의 ROOM → bedroom(inferred) 유지. `meta.living_label` 추가. 재변환 결과: **room_unspecified 33,598 · bedroom 72,017(그중 추론 49,020).** 실험에서는 `living_label = false` 세대를 넣을지 뺄지 정해 논문에 밝힌다.

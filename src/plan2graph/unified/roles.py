@@ -11,6 +11,7 @@ FAMILY = {
     "balcony": "OUTDOOR",
     "ac_room": "SERVICE", "refuge": "SERVICE", "shaft": "SERVICE",
     "stair": "COMMON", "elevator": "COMMON", "elevator_hall": "COMMON",
+    "room_unspecified": "HABITABLE",   # habitable room, use not given (Swiss ROOM in flats with no living label)
     "other": "OTHER",
 }
 ROLES = tuple(FAMILY)

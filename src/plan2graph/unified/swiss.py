@@ -92,6 +92,16 @@ def convert(aid, t):
             openings.append(o); k["o"] += 1
         elif et == "feature":
             fixtures.append({"id": f"f{k['f']}", "type": st.lower(), **_poly(g), **lvl}); k["f"] += 1
+    # Swiss ROOM = "a room, use not given" (Swiss counts the living room as a Zimmer). Verified 2026-12-08:
+    # in flats that also carry a living label, ROOM matches BEDROOM (median 14.4 vs 14.0 m², windows 92 vs 94%);
+    # in flats with no living label the living room is one of the ROOMs and geometry cannot tell which.
+    has_living = any(r["role_native"] in ("LIVING_ROOM", "LIVING_DINING") for r in rooms)
+    if not has_living:
+        for r in rooms:
+            if r["role_native"] == "ROOM":
+                r["role"], r["family"], r["role_confidence"] = "room_unspecified", "HABITABLE", "unspecified"
+                notes["room_unspecified"] += 1
+                notes["role_inferred"] -= 1
     # door → room links from geometry
     edges = []
     if room_geo:
@@ -120,10 +130,10 @@ def convert(aid, t):
                  "license": "CC-BY-4.0",
                  "attribution": "Swiss Dwellings v3.0.0, Archilyse AG, Zenodo record 7788422 (CC BY 4.0)",
                  "site_id": int(first.site_id), "building_id": int(first.building_id), "plan_ids": sorted({int(x) for x in t.plan_id}),
-                 "floor_ids": floors, "unit_ids": sorted({int(x) for x in t.unit_id}), "n_levels": len(floors),
+                 "living_label": has_living, "floor_ids": floors, "unit_ids": sorted({int(x) for x in t.unit_id}), "n_levels": len(floors),
                  "dup_group": sig},
         "rooms": rooms, "walls": walls, "openings": openings, "edges": edges, "fixtures": fixtures,
-        "availability": {"room_polygon": "source", "role": "source", "role_ROOM_use": "inferred",
+        "availability": {"room_polygon": "source", "role": "source", "role_ROOM_use": "bedroom_if_living_labelled_else_unspecified",
                          "wall_geometry": "source", "wall_kind": "source", "wall_thickness": "source_geometry",
                          "door": "source", "door_swing": "absent", "window": "source", "window_height": "source",
                          "scale": "source", "fixtures": "source", "edges": "machine_doors_only",
